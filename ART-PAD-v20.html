@@ -403,22 +403,42 @@ const audioGroups20={incoming:'notice',notice:'notice',noticeClear:'notice',ring
 const mirroredSounds20=['lock','unlock','on','off','send','incoming','notice','noticeClear','ring','accepted','ended','declined','join','shuffle','draw','turn','win','lose'];
 const cue20=(name,group=audioGroups20[name]||'system')=>sounds20.cue(name,group,mirroredSounds20.includes(name));
 
+// Persistent, device-scoped browser grant; never placed in a shared media URL.
+const grantKey21=()=> 'artpad.resume.v21.'+deviceScope19;
+const validGrant21=v=>typeof v==='string' && /^[0-9a-f]{64}$/.test(v);
 function deviceStore20(value) {
-  if (!window.indexedDB || !deviceScope19) return Promise.resolve('');
+  if (!deviceScope19) return Promise.resolve('');
+  let backup='';
+  try {
+    if (value===undefined) backup=localStorage.getItem(grantKey21())||'';
+    else if (value) localStorage.setItem(grantKey21(),value);
+    else localStorage.removeItem(grantKey21());
+  } catch (_) {}
+  if (!window.indexedDB) return Promise.resolve(value===undefined?(validGrant21(backup)?backup:''):value);
   return new Promise(resolve=>{
-    const timer=setTimeout(()=>resolve(''),1600);
-    const done=result=>{clearTimeout(timer);resolve(result||'');};
+    let settled=false;
+    const finish=result=>{
+      if(settled)return;
+      settled=true;clearTimeout(timer);
+      const grant=value===undefined?(validGrant21(result)?result:validGrant21(backup)?backup:''):value;
+      if(value===undefined && grant) try{localStorage.setItem(grantKey21(),grant);}catch(_){}
+      resolve(grant||'');
+    };
+    const timer=setTimeout(()=>finish(''),5000);
     let request;
-    try { request=indexedDB.open('artpad-user-grants',1); } catch (_) { done('');return; }
-    request.onupgradeneeded=()=>request.result.createObjectStore('tablets');
-    request.onerror=()=>done('');
+    try { request=indexedDB.open('artpad-user-grants',1); } catch (_) { finish('');return; }
+    request.onupgradeneeded=()=>{if(!request.result.objectStoreNames.contains('tablets'))request.result.createObjectStore('tablets');};
+    request.onerror=()=>finish('');
     request.onsuccess=()=>{
-      const db=request.result, tx=db.transaction('tablets',value===undefined?'readonly':'readwrite');
-      const records=tx.objectStore('tablets');
-      const job=value===undefined?records.get(deviceScope19):value?records.put(value,deviceScope19):records.delete(deviceScope19);
-      tx.oncomplete=()=>{db.close();done(value===undefined?job.result:value);};
-      tx.onabort=()=>{db.close();done('');};
-      tx.onerror=()=>done('');
+      const db=request.result;
+      try {
+        const tx=db.transaction('tablets',value===undefined?'readonly':'readwrite');
+        const records=tx.objectStore('tablets');
+        const job=value===undefined?records.get(deviceScope19):value?records.put(value,deviceScope19):records.delete(deviceScope19);
+        tx.oncomplete=()=>{db.close();finish(value===undefined?job.result:value);};
+        tx.onabort=()=>{db.close();finish('');};
+        tx.onerror=()=>finish('');
+      } catch (_) {db.close();finish('');}
     };
   });
 }
@@ -512,6 +532,7 @@ async function renew20() {
     return result;
   }).catch(async error=>{
     if (error.status===401 || error.status===404) {
+      try { const status=await request20('browser/status?device='+encodeURIComponent(deviceScope19)); if(!status.online)return false; } catch(e) { if(e.status!==404)return false; }
       resume20='';
       await deviceStore20('');
       if (authorized19) leave20('Continue with Avatar to restore access to this tablet.');
@@ -605,11 +626,11 @@ connectPage19=function() {
   return '<div class="connect19"><div class="cloud19">☁</div><h1>'+esc(name?'Hello, '+name+'.':p.didSetup?'Welcome back.':'ART-PAD')+
     '</h1><p>'+(deviceScope19?'Continue with your Second Life avatar.':'Attach or rez this ART-PAD to connect its display.')+'</p>'+
     (bridgeState19?'<div class="match19">'+esc(bridgeState19.match)+'</div><p>Approve the matching private dialog in Second Life.</p>'+btn('Cancel','bridge19:cancel'):
-      deviceScope19?btn(bridgeBusy19?'Connecting…':'Continue with Avatar','bridge19:start'):'')+
+      deviceScope19?(bootBusy20||resume20?'<p>Restoring saved connection…</p>':btn(bridgeBusy19?'Connecting…':'Continue with Avatar','bridge19:start')):'')+
     '<small role="status">'+esc(bridgeMsg19)+'</small></div>';
 };
 bridgeStart19=async function() {
-  if (bridgeBusy19 || bridgeState19 || !deviceScope19) return;
+  if (bridgeBusy19 || bridgeState19 || !deviceScope19 || bootBusy20 || resume20) return;
   bridgeBusy19=true;
   bridgeMsg19='Connecting to ART Cloud…';
   watch20.hidden=true;
@@ -652,13 +673,14 @@ async function boot20() {
   try {
     const address='browser/status?device='+encodeURIComponent(deviceScope19);
     tablet20=await request20(address);
-    resume20=await deviceStore20();
+    resume20=resume20||await deviceStore20();
+    if (resume20 && !tablet20.online) {bridgeMsg19='Restoring saved connection…';render();return;}
     const result=resume20&&await renew20();
     if (result && !authorized19) await enter20(result);
     else if (!authorized19) {render();follow20();}
   } catch (_) {
     if (!authorized19) {bridgeMsg19='Connecting to ART Cloud. Your saved settings are kept.';render();}
-  } finally {bootBusy20=false;}
+  } finally {bootBusy20=false;if(!authorized19)render();}
 }
 setInterval(()=>{
   if (!deviceScope19) return;
